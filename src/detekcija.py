@@ -8,6 +8,9 @@ ROOT = Path(__file__).resolve().parents[1]
 KOLONE = ("centroid_x", "centroid_y", "area_px", "major_axis_px",
           "minor_axis_px", "orientation_deg")
 MIN_POVRSINA = 100
+MIN_ZA_PODJELU = 1500
+MAX_RUPA = 400
+FAKTOR_JEZGRA = 1.8
 
 
 def napravi_masku(slika):
@@ -23,11 +26,63 @@ def napravi_masku(slika):
                                     cv2.THRESH_BINARY, 31, 20)
     maska = cv2.bitwise_and(globalna, lokalna)
     jezgro = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
-    return cv2.morphologyEx(maska, cv2.MORPH_OPEN, jezgro)
+    maska = cv2.morphologyEx(maska, cv2.MORPH_OPEN, jezgro)
+    malo = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+    maska = cv2.morphologyEx(maska, cv2.MORPH_CLOSE, malo)
+
+    # male tamne regione unutar čestica popunjavamo prije podjele
+    _, oznake, podaci, _ = cv2.connectedComponentsWithStats(255 - maska)
+    povrsine = podaci[:, cv2.CC_STAT_AREA]
+    maska[povrsine[oznake] < MAX_RUPA] = 255
+    return maska
+
+
+def razdvoji(dio):
+    # crni rub obezbjeđuje pozadinu i za čestice uz ivicu isječka
+    dio = np.pad(dio, 1)
+    udaljenost = cv2.distanceTransform(dio, cv2.DIST_L2, 5)
+    jezgra = np.zeros_like(dio)
+
+    # tražimo unutrašnjost krupnijih, pa sitnijih čestica
+    for prag in (55, 38, 26, 18, 12, 8, 5):
+        if prag > udaljenost.max():
+            continue
+        unutra = (udaljenost >= prag).astype(np.uint8)
+        broj, oznake = cv2.connectedComponents(unutra)
+
+        # region mora imati dovoljno duboku tačku i ne smije već sadržati jezgro
+        izbor = np.zeros(broj, dtype=np.uint8)
+        izbor[oznake[udaljenost >= prag * FAKTOR_JEZGRA]] = 1
+        izbor[oznake[jezgra > 0]] = 0
+        izbor[0] = 0
+        jezgra |= izbor[oznake]
+
+    broj, markeri = cv2.connectedComponents(jezgra)
+    if broj >= 3:  # pozadina i najmanje dva jezgra
+        # logaritam naglašava promjene blizu ivice
+        reljef = np.clip(40 * np.log1p(udaljenost), 0, 255).astype(np.uint8)
+        slika = cv2.cvtColor(reljef, cv2.COLOR_GRAY2BGR)
+        granice = cv2.watershed(slika, markeri)
+        dio[granice == -1] = 0
+
+    return dio[1:-1, 1:-1]
+
+
+def razdvoji_velike(maska):
+    broj, oznake, podaci, _ = cv2.connectedComponentsWithStats(maska, connectivity=8)
+    for i in range(1, broj):
+        x, y, w, h, povrsina = podaci[i]
+        if povrsina < MIN_ZA_PODJELU:
+            continue
+        pripada = oznake[y:y+h, x:x+w] == i
+        rezultat = razdvoji(pripada.astype(np.uint8) * 255)
+        isjecak = maska[y:y+h, x:x+w]
+        isjecak[pripada] = rezultat[pripada]
+    return maska
 
 
 def izmjeri(maska):
-    broj, oznake, podaci, _ = cv2.connectedComponentsWithStats(maska, connectivity=8)
+    broj, oznake, podaci, _ = cv2.connectedComponentsWithStats(maska, connectivity=4)
 
     # oznaka 0 pripada pozadini
     for i in range(1, broj):
@@ -53,7 +108,7 @@ def obradi(putanja):
     if slika is None:
         raise ValueError(f"Ne mogu da učitam {putanja}")
 
-    maska = napravi_masku(slika)
+    maska = razdvoji_velike(napravi_masku(slika))
     redovi = list(izmjeri(maska))
     izlaz = ROOT / "predictions" / (putanja.stem + ".csv")
     with izlaz.open("w", newline="", encoding="utf-8") as fajl:
