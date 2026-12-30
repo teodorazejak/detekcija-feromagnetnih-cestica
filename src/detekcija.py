@@ -10,7 +10,8 @@ KOLONE = ("centroid_x", "centroid_y", "area_px", "major_axis_px",
 MIN_POVRSINA = 100
 MIN_ZA_PODJELU = 1500
 MAX_RUPA = 400
-FAKTOR_JEZGRA = 1.8
+FAKTOR_JEZGRA = 1.6
+UDIO_KONTRASTA = 0.17
 
 
 def napravi_masku(slika):
@@ -22,8 +23,11 @@ def napravi_masku(slika):
     _, globalna = cv2.threshold(glatka, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
 
     # lokalni prag izdvaja tamnije granice između susjednih čestica
+    svijetlo = cv2.mean(glatka, globalna)[0]
+    tamno = cv2.mean(glatka, 255 - globalna)[0]
+    pomak = round(UDIO_KONTRASTA * (svijetlo - tamno))
     lokalna = cv2.adaptiveThreshold(glatka, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
-                                    cv2.THRESH_BINARY, 31, 20)
+                                    cv2.THRESH_BINARY, 31, pomak)
     maska = cv2.bitwise_and(globalna, lokalna)
     jezgro = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
     maska = cv2.morphologyEx(maska, cv2.MORPH_OPEN, jezgro)
